@@ -180,6 +180,61 @@ async fn retries_reads_and_keyed_sends() {
 }
 
 #[tokio::test]
+async fn sends_a_batch() {
+    let reply = json!({"success": false, "accepted": 1, "rejected": 1, "results": [
+        {"index": 0, "success": true, "id": "e1", "message_id": null, "status": "queued"},
+        {"index": 1, "success": false, "status_code": 422, "error": "Bad.", "errors": {"from": ["Bad."]}},
+    ]});
+    let (c, calls) = client(vec![
+        (409, json!(""), "Retry-After: 0\r\n"),
+        (202, reply, ""),
+    ])
+    .await;
+    let emails = [msg(), SendEmail::new("bad", ["c@d.com"])];
+    let batch = c.emails().send_batch_with_key(&emails, "b1").await.unwrap();
+    assert_eq!(
+        (batch.success, batch.accepted, batch.rejected),
+        (false, 1, 1)
+    );
+    assert_eq!(batch.results[0].id.as_deref(), Some("e1"));
+    assert_eq!(batch.results[1].index, 1);
+    assert_eq!(batch.results[1].status_code, Some(422));
+    assert_eq!(batch.results[1].errors["from"], ["Bad."]);
+
+    let calls = calls.lock().unwrap();
+    assert_eq!(calls[1].line, "POST /api/v1/mail/send/batch HTTP/1.1");
+    assert!(calls[1].headers.contains("idempotency-key: b1"));
+    assert_eq!(calls[1].body, json!({"emails": emails}));
+}
+
+#[tokio::test]
+async fn explains_a_refused_batch_and_never_retries_a_plain_one() {
+    let refused = json!({"success": false, "accepted": 0, "rejected": 1, "results": [
+        {"index": 0, "success": false, "status_code": 402, "error": "Plan limit reached."},
+    ]});
+    let (c, _) = client(vec![(402, refused, "")]).await;
+    match c.emails().send_batch(&[msg()]).await.unwrap_err() {
+        Error::Api {
+            status,
+            message,
+            results,
+            ..
+        } => {
+            assert_eq!((status, message.as_str()), (402, "Plan limit reached."));
+            assert_eq!(results[0].status_code, Some(402));
+        }
+        other => panic!("{other:?}"),
+    }
+
+    let (c, calls) = client(vec![(503, json!(""), "")]).await;
+    let blank = c.emails().send_batch_with_key(&[msg()], " ").await;
+    assert!(blank.is_err());
+    let calls = calls.lock().unwrap();
+    assert_eq!(calls.len(), 1);
+    assert!(!calls[0].headers.contains("idempotency-key"));
+}
+
+#[tokio::test]
 async fn times_out() {
     let (url, _) = server(vec![(1, String::new(), "")]).await;
     let c = Client::builder("k")

@@ -4,6 +4,8 @@ use std::time::Duration;
 
 use serde_json::Value;
 
+use crate::BatchEmailResult;
+
 /// What went wrong with a request.
 #[derive(Debug)]
 #[non_exhaustive]
@@ -18,6 +20,8 @@ pub enum Error {
         message: String,
         /// Validation messages per field.
         errors: BTreeMap<String, Vec<String>>,
+        /// Why each email was refused, when a batch had none accepted.
+        results: Vec<BatchEmailResult>,
     },
     /// No answer arrived in time.
     Timeout(Duration),
@@ -40,6 +44,8 @@ impl Error {
         let data: Value = serde_json::from_slice(body).unwrap_or(Value::Null);
         let errors: BTreeMap<String, Vec<String>> =
             serde_json::from_value(data["errors"].clone()).unwrap_or_default();
+        let results: Vec<BatchEmailResult> =
+            serde_json::from_value(data["results"].clone()).unwrap_or_default();
 
         let message = if (300..400).contains(&status) {
             "unexpected redirect: check that base_url points at the Mailvoidr API".to_owned()
@@ -48,6 +54,7 @@ impl Error {
                 .into_iter()
                 .flatten()
                 .chain(errors.values().flatten().map(String::as_str))
+                .chain(results.iter().filter_map(|result| result.error.as_deref()))
                 .find(|message| !message.is_empty())
                 .unwrap_or("the request failed")
                 .to_owned()
@@ -57,6 +64,7 @@ impl Error {
             status,
             message,
             errors,
+            results,
         }
     }
 }

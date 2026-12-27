@@ -38,6 +38,30 @@ With an idempotency key, a retry returns the first result and doesn't send again
 mailvoidr.emails().send_with_key(&email, "welcome-42").await?;
 ```
 
+### Send many emails at once
+
+`send_batch` sends up to 100 separate emails in one request. Each email is checked on its own, so one bad email doesn't stop the rest:
+
+```rust
+let emails = [
+    SendEmail::new("hello@yourdomain.com", ["jane@example.com"]).subject("Hi Jane").text("Hello"),
+    SendEmail::new("hello@yourdomain.com", ["sam@example.com"]).subject("Hi Sam").text("Hello"),
+];
+let batch = mailvoidr.emails().send_batch(&emails).await?;
+
+for result in &batch.results {
+    if result.success {
+        println!("{} {:?}", result.index, result.id);
+    } else {
+        println!("{} {:?}", result.index, result.error);
+    }
+}
+```
+
+Results come back in the order you sent the emails. If no email was accepted, you get an `Err` with the results in `Error::Api { results, .. }`.
+
+A timeout or a lost connection also returns an `Err`, and then some emails may already be on their way. Use `send_batch_with_key(&emails, "welcome-batch-1")`, and send the same batch again with the same key: emails that went out are not sent twice.
+
 ## Test in the sandbox
 
 Use a test key (`mailvoidr_test_...`). Every email is caught in your sandbox and never reaches a real inbox:
@@ -96,7 +120,7 @@ match mailvoidr.emails().send(&email).await {
 use std::time::Duration;
 
 let mailvoidr = mailvoidr::Client::builder("mailvoidr_live_...")
-    .timeout(Duration::from_secs(10)) // per attempt, default 30s
+    .timeout(Duration::from_secs(10)) // per attempt, default 30s (120s for send_batch)
     .max_retries(3)                   // for network errors, 429 and 5xx, default 2
     .base_url("https://api.mailvoidr.com/api/v1")
     .build()?;

@@ -1,3 +1,5 @@
+use std::collections::BTreeMap;
+
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::{Map, Value};
 
@@ -164,6 +166,46 @@ pub struct SendEmailResponse {
     pub message_id: Option<String>,
     /// `"captured"` with a test key, otherwise the live status, e.g. `"queued"`.
     pub status: String,
+    /// Live keys only.
+    pub email_usage: Option<EmailUsage>,
+}
+
+/// The result of one email in a batch.
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[serde(default)]
+#[non_exhaustive]
+pub struct BatchEmailResult {
+    /// Position of the email in the list you sent, from 0.
+    pub index: usize,
+    /// Whether it was accepted.
+    pub success: bool,
+    /// Send id, if it was accepted.
+    pub id: Option<String>,
+    /// Message-ID header, if it was accepted.
+    pub message_id: Option<String>,
+    /// `"captured"` with a test key, otherwise the live status, e.g. `"queued"`.
+    pub status: Option<String>,
+    /// If it was refused, the status it would have had if sent alone, e.g. 402 or 422.
+    pub status_code: Option<u16>,
+    /// Why it was refused.
+    pub error: Option<String>,
+    /// Validation messages per field.
+    pub errors: BTreeMap<String, Vec<String>>,
+}
+
+/// The result of a batch.
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[serde(default)]
+#[non_exhaustive]
+pub struct SendBatchResponse {
+    /// True only when every email was accepted.
+    pub success: bool,
+    /// How many emails were accepted.
+    pub accepted: u32,
+    /// How many emails were refused.
+    pub rejected: u32,
+    /// One result per email, in the order you sent them.
+    pub results: Vec<BatchEmailResult>,
     /// Live keys only.
     pub email_usage: Option<EmailUsage>,
 }

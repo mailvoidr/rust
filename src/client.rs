@@ -10,6 +10,10 @@ use crate::types::*;
 use crate::{Error, Result};
 
 const DEFAULT_BASE_URL: &str = "https://api.mailvoidr.com/api/v1";
+const DEFAULT_TIMEOUT: Duration = Duration::from_secs(30);
+/// A full batch takes longer than a single request.
+const DEFAULT_BATCH_TIMEOUT: Duration = Duration::from_secs(120);
+const BATCH_PATH: &[&str] = &["mail", "send", "batch"];
 
 /// Talks to the Mailvoidr API. Cloning is cheap and shares connections.
 #[derive(Clone)]
@@ -22,6 +26,7 @@ struct Inner {
     api_key: String,
     base_url: String,
     timeout: Duration,
+    batch_timeout: Duration,
     max_retries: u32,
 }
 
@@ -29,7 +34,7 @@ struct Inner {
 pub struct ClientBuilder {
     api_key: String,
     base_url: String,
-    timeout: Duration,
+    timeout: Option<Duration>,
     max_retries: u32,
 }
 
@@ -40,9 +45,9 @@ impl ClientBuilder {
         self
     }
 
-    /// Time allowed for each attempt. Default 30 seconds.
+    /// Time allowed for each attempt. Default 30 seconds, or 120 for [`Emails::send_batch`].
     pub fn timeout(mut self, timeout: Duration) -> Self {
-        self.timeout = timeout;
+        self.timeout = Some(timeout);
         self
     }
 
@@ -69,7 +74,8 @@ impl ClientBuilder {
                 http,
                 api_key: self.api_key,
                 base_url: self.base_url.trim_end_matches('/').to_owned(),
-                timeout: self.timeout,
+                timeout: self.timeout.unwrap_or(DEFAULT_TIMEOUT),
+                batch_timeout: self.timeout.unwrap_or(DEFAULT_BATCH_TIMEOUT),
                 max_retries: self.max_retries,
             }),
         })
@@ -126,7 +132,7 @@ impl Client {
         ClientBuilder {
             api_key: api_key.into(),
             base_url: DEFAULT_BASE_URL.to_owned(),
-            timeout: Duration::from_secs(30),
+            timeout: None,
             max_retries: 2,
         }
     }
@@ -153,6 +159,11 @@ impl Client {
 
     async fn call<T: DeserializeOwned>(&self, call: Call<'_>) -> Result<T> {
         let inner = &*self.inner;
+        let timeout = if call.path == BATCH_PATH {
+            inner.batch_timeout
+        } else {
+            inner.timeout
+        };
         let mut path = String::new();
         for segment in call.path {
             path.push('/');
@@ -163,7 +174,7 @@ impl Client {
         let mut request = inner
             .http
             .request(call.method.clone(), format!("{}{path}", inner.base_url))
-            .timeout(inner.timeout)
+            .timeout(timeout)
             .bearer_auth(&inner.api_key)
             .header(header::ACCEPT, "application/json");
         if let Some(key) = call.idempotency_key {
@@ -190,10 +201,11 @@ impl Client {
         loop {
             attempt += 1;
             let copy = request.try_clone().expect("the body is held in memory");
-            let result = self.attempt(copy).await;
+            let result = self.attempt(copy, timeout).await;
 
             let retry_after = match &result {
-                Ok((status, retry_after, _)) if *status == 429 || *status >= 500 => *retry_after,
+                // 409: an earlier attempt with the same idempotency key is still running.
+                Ok((status, retry_after, _)) if matches!(status, 409 | 429 | 500..) => *retry_after,
                 Err(_) => None,
                 Ok((status, _, body)) => return finish(*status, body),
             };
@@ -207,10 +219,14 @@ impl Client {
         }
     }
 
-    async fn attempt(&self, request: reqwest::Request) -> Result<(u16, Option<u64>, Vec<u8>)> {
+    async fn attempt(
+        &self,
+        request: reqwest::Request,
+        timeout: Duration,
+    ) -> Result<(u16, Option<u64>, Vec<u8>)> {
         let failed = |e: reqwest::Error| {
             if e.is_timeout() {
-                Error::Timeout(self.inner.timeout)
+                Error::Timeout(timeout)
             } else {
                 Error::Network(e)
             }
@@ -241,6 +257,11 @@ fn backoff(attempt: u32) -> Duration {
         .duration_since(UNIX_EPOCH)
         .map_or(0, |now| u64::from(now.subsec_nanos()) % 250);
     Duration::from_millis(base + jitter)
+}
+
+/// The API ignores a blank key, so retrying with one could send twice.
+fn usable_key(key: &str) -> Option<&str> {
+    Some(key).filter(|key| !key.trim().is_empty())
 }
 
 fn escape(segment: &str) -> String {
@@ -276,7 +297,33 @@ impl Emails<'_> {
         idempotency_key: &str,
     ) -> Result<SendEmailResponse> {
         let mut call = Call::new(Method::POST, &["mail", "send"]).json(email)?;
-        call.idempotency_key = Some(idempotency_key).filter(|key| !key.is_empty());
+        call.idempotency_key = usable_key(idempotency_key);
+        self.0.call(call).await
+    }
+
+    /// Sends up to 100 separate emails in one request. Each one is checked on its own, so
+    /// some can be accepted while others are refused: `Ok` doesn't mean that every email
+    /// was accepted, so look at [`results`](SendBatchResponse::results). If no email was
+    /// accepted, it fails with the reasons in [`Error::Api`]'s `results`. After a timeout or
+    /// lost connection some may have gone out, so prefer
+    /// [`send_batch_with_key`](Self::send_batch_with_key).
+    pub async fn send_batch(&self, emails: &[SendEmail]) -> Result<SendBatchResponse> {
+        self.send_batch_with_key(emails, "").await
+    }
+
+    /// Like [`send_batch`](Self::send_batch), but safe to repeat: for 24 hours, the same key
+    /// doesn't send the emails that already went out again.
+    pub async fn send_batch_with_key(
+        &self,
+        emails: &[SendEmail],
+        idempotency_key: &str,
+    ) -> Result<SendBatchResponse> {
+        #[derive(Serialize)]
+        struct Batch<'a> {
+            emails: &'a [SendEmail],
+        }
+        let mut call = Call::new(Method::POST, BATCH_PATH).json(&Batch { emails })?;
+        call.idempotency_key = usable_key(idempotency_key);
         self.0.call(call).await
     }
 
