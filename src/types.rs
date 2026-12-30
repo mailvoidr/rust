@@ -1,5 +1,6 @@
 use std::collections::BTreeMap;
 
+use base64::{engine::general_purpose::STANDARD, Engine as _};
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::{Map, Value};
 
@@ -9,6 +10,45 @@ fn map_or_empty_list<'de, D: Deserializer<'de>>(d: D) -> Result<Map<String, Valu
         Value::Object(map) => map,
         _ => Map::new(),
     })
+}
+
+/// A file on an email.
+#[derive(Debug, Clone, Default, PartialEq, Serialize)]
+#[non_exhaustive]
+pub struct Attachment {
+    /// Name the recipient sees, e.g. `"invoice.pdf"`.
+    pub filename: String,
+    /// The file, as base64.
+    pub content: String,
+    /// Worked out from the filename when not set.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub content_type: Option<String>,
+    /// Shows the file inside the HTML instead, as `<img src="cid:your-id">`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub content_id: Option<String>,
+}
+
+impl Attachment {
+    /// A file from its bytes, for example from `std::fs::read("invoice.pdf")?`.
+    pub fn new(filename: impl Into<String>, bytes: impl AsRef<[u8]>) -> Self {
+        Self {
+            filename: filename.into(),
+            content: STANDARD.encode(bytes),
+            ..Self::default()
+        }
+    }
+
+    /// Worked out from the filename when not set.
+    pub fn content_type(mut self, content_type: impl Into<String>) -> Self {
+        self.content_type = Some(content_type.into());
+        self
+    }
+
+    /// Shows the file inside the HTML instead, as `<img src="cid:your-id">`.
+    pub fn content_id(mut self, content_id: impl Into<String>) -> Self {
+        self.content_id = Some(content_id.into());
+        self
+    }
 }
 
 /// An email to send. Set `html`, `text` or both, or use `template_id` instead.
@@ -55,6 +95,9 @@ pub struct SendEmail {
     /// Click tracking. Off by default.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub track_clicks: Option<bool>,
+    /// Files, up to 10 MB in total.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub attachments: Vec<Attachment>,
 }
 
 impl SendEmail {
@@ -138,6 +181,12 @@ impl SendEmail {
     /// Click tracking. Off by default.
     pub fn track_clicks(mut self, track_clicks: bool) -> Self {
         self.track_clicks = Some(track_clicks);
+        self
+    }
+
+    /// Adds a file. Up to 10 MB in total.
+    pub fn attachment(mut self, attachment: Attachment) -> Self {
+        self.attachments.push(attachment);
         self
     }
 }

@@ -23,6 +23,20 @@ println!("{} {}", sent.id, sent.status); // "queued"
 
 The `from` domain must be verified in your workspace. To send a saved template, use `.template_id("...")` and `.variable("name", "Jane")` instead of `.html()` and `.text()`.
 
+### Attachments
+
+```rust
+use mailvoidr::Attachment;
+
+let email = SendEmail::new("hello@yourdomain.com", ["jane@example.com"])
+    .subject("Your invoice")
+    .html("<p>Your invoice is attached.</p>")
+    .attachment(Attachment::new("invoice.pdf", std::fs::read("invoice.pdf")?));
+mailvoidr.emails().send(&email).await?;
+```
+
+Files can be up to 10 MB in total per email, or per batch. To show a picture inside the HTML, give it a `content_id` and use it as the image source: `<img src="cid:logo">`.
+
 ### Check delivery
 
 ```rust

@@ -345,3 +345,33 @@ fn guards_the_api_key() {
     let client = Client::new("mailvoidr_live_secret").unwrap();
     assert!(!format!("{client:?}").contains("secret"));
 }
+
+#[tokio::test]
+async fn sends_attachments() {
+    let reply = json!({"success": true, "id": "e1", "message_id": null, "status": "queued"});
+    let (client, calls) = client(vec![(202, reply.clone(), ""), (202, reply, "")]).await;
+    let email = SendEmail::new("a@b.com", ["c@d.com"])
+        .subject("s")
+        .text("t");
+    let with_files = email
+        .clone()
+        .attachment(Attachment::new("a.pdf", [0u8, 255]))
+        .attachment(
+            Attachment::new("b.png", "hi")
+                .content_type("image/png")
+                .content_id("logo"),
+        );
+
+    client.emails().send(&with_files).await.unwrap();
+    client.emails().send(&email).await.unwrap();
+
+    let calls = calls.lock().unwrap();
+    assert_eq!(
+        calls[0].body["attachments"],
+        json!([
+            {"filename": "a.pdf", "content": "AP8="},
+            {"filename": "b.png", "content": "aGk=", "content_type": "image/png", "content_id": "logo"},
+        ])
+    );
+    assert_eq!(calls[1].body.get("attachments"), None);
+}
