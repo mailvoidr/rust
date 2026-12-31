@@ -375,3 +375,20 @@ async fn sends_attachments() {
     );
     assert_eq!(calls[1].body.get("attachments"), None);
 }
+
+#[tokio::test]
+async fn sends_custom_headers() {
+    let reply = json!({"success": true, "id": "e1", "message_id": null, "status": "queued"});
+    let (client, calls) = client(vec![(202, reply.clone(), ""), (202, reply, "")]).await;
+    let email = SendEmail::new("a@b.com", ["c@d.com"])
+        .subject("s")
+        .text("t");
+
+    let with_header = email.clone().header("References", "<1@b.com>");
+    client.emails().send(&with_header).await.unwrap();
+    client.emails().send(&email).await.unwrap();
+
+    let calls = calls.lock().unwrap();
+    assert_eq!(calls[0].body["headers"], json!({"References": "<1@b.com>"}));
+    assert_eq!(calls[1].body.get("headers"), None);
+}

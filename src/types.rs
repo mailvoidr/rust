@@ -95,6 +95,9 @@ pub struct SendEmail {
     /// Click tracking. Off by default.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub track_clicks: Option<bool>,
+    /// Extra headers, e.g. `List-Unsubscribe`. Up to 50.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub headers: BTreeMap<String, String>,
     /// Files, up to 10 MB in total.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub attachments: Vec<Attachment>,
@@ -181,6 +184,12 @@ impl SendEmail {
     /// Click tracking. Off by default.
     pub fn track_clicks(mut self, track_clicks: bool) -> Self {
         self.track_clicks = Some(track_clicks);
+        self
+    }
+
+    /// Adds a header, e.g. `List-Unsubscribe`. Up to 50.
+    pub fn header(mut self, name: impl Into<String>, value: impl Into<String>) -> Self {
+        self.headers.insert(name.into(), value.into());
         self
     }
 

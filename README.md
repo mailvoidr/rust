@@ -37,6 +37,20 @@ mailvoidr.emails().send(&email).await?;
 
 Files can be up to 10 MB in total per email, or per batch. To show a picture inside the HTML, give it a `content_id` and use it as the image source: `<img src="cid:logo">`.
 
+### Headers
+
+Add headers of your own, such as `List-Unsubscribe`, or `References` and `In-Reply-To` to keep a reply in its thread:
+
+```rust
+let email = SendEmail::new("hello@yourdomain.com", ["jane@example.com"])
+    .subject("Our news")
+    .html("<p>Hello</p>")
+    .header("List-Unsubscribe", "<https://yourdomain.com/unsubscribe/42>");
+mailvoidr.emails().send(&email).await?;
+```
+
+Up to 50 per email. Headers Mailvoidr sets itself, such as `From`, `Subject` and `Message-ID`, are refused.
+
 ### Check delivery
 
 ```rust
